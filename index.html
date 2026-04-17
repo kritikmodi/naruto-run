@@ -1,0 +1,621 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Naruto Run 3D - Leaf Village</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0f2136;
+      color: #fff;
+    }
+    #hud {
+      position: fixed;
+      top: 12px;
+      left: 12px;
+      z-index: 10;
+      background: rgba(0, 0, 0, 0.35);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-weight: 700;
+      line-height: 1.45;
+      min-width: 230px;
+      backdrop-filter: blur(2px);
+    }
+    #help {
+      position: fixed;
+      bottom: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 10;
+      background: rgba(0, 0, 0, 0.35);
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      border-radius: 10px;
+      padding: 8px 12px;
+      font-size: 14px;
+      font-weight: 600;
+      text-align: center;
+      white-space: nowrap;
+      backdrop-filter: blur(2px);
+    }
+    #message {
+      position: fixed;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      z-index: 20;
+      pointer-events: none;
+    }
+    #message .panel {
+      background: rgba(0, 0, 0, 0.55);
+      border: 2px solid rgba(255, 255, 255, 0.55);
+      border-radius: 14px;
+      padding: 22px 28px;
+      text-align: center;
+      max-width: min(90vw, 560px);
+      text-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+    }
+    #message h1 {
+      margin: 0 0 8px;
+      font-size: clamp(28px, 4vw, 48px);
+    }
+    #message p {
+      margin: 0;
+      font-size: clamp(14px, 2vw, 20px);
+      font-weight: 600;
+    }
+    kbd {
+      border: 1px solid rgba(255, 255, 255, 0.5);
+      border-bottom-width: 2px;
+      border-radius: 6px;
+      padding: 0 6px;
+      background: rgba(255, 255, 255, 0.1);
+    }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <div>Distance: <span id="score">0</span></div>
+    <div>Best: <span id="best">0</span></div>
+    <div>Status: <span id="status">Ready</span></div>
+  </div>
+  <div id="help">
+    Move: <kbd>A</kbd>/<kbd>D</kbd> or <kbd>←</kbd>/<kbd>→</kbd> |
+    Jump: <kbd>↑</kbd>/<kbd>W</kbd>/<kbd>Space</kbd> |
+    Slide: <kbd>↓</kbd>/<kbd>S</kbd> |
+    Restart: <kbd>R</kbd>
+  </div>
+  <div id="message">
+    <div class="panel">
+      <h1>Naruto Run 3D</h1>
+      <p>Temple-run style Leaf Village path. Press Space or Up to start.</p>
+    </div>
+  </div>
+
+  <script type="module">
+    import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.164.1/build/three.module.js";
+
+    const scoreEl = document.getElementById("score");
+    const bestEl = document.getElementById("best");
+    const statusEl = document.getElementById("status");
+    const messageEl = document.getElementById("message");
+    const panelTitle = messageEl.querySelector("h1");
+    const panelText = messageEl.querySelector("p");
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x78c7ff);
+    scene.fog = new THREE.Fog(0x78c7ff, 45, 180);
+
+    const camera = new THREE.PerspectiveCamera(67, window.innerWidth / window.innerHeight, 0.1, 400);
+    camera.position.set(0, 5.5, 13.5);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    document.body.appendChild(renderer.domElement);
+
+    const ambient = new THREE.AmbientLight(0xffffff, 0.7);
+    scene.add(ambient);
+    const sun = new THREE.DirectionalLight(0xffffff, 0.95);
+    sun.position.set(16, 22, 10);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.near = 1;
+    sun.shadow.camera.far = 80;
+    sun.shadow.camera.left = -30;
+    sun.shadow.camera.right = 30;
+    sun.shadow.camera.top = 30;
+    sun.shadow.camera.bottom = -30;
+    scene.add(sun);
+
+    const laneXs = [-3.6, 0, 3.6];
+    const trackWidth = 12;
+    const segmentLength = 20;
+    const totalSegments = 12;
+    const villageWidth = 34;
+
+    const state = {
+      phase: "start",
+      speed: 22,
+      speedGain: 0.0022,
+      score: 0,
+      best: Number(localStorage.getItem("narutoRun3dBest") || 0),
+      elapsed: 0,
+      obstacleTimer: 0,
+      nextObstacleIn: 0.95,
+      runnerLane: 1,
+      runnerX: laneXs[1],
+      runnerY: 2.1,
+      velY: 0,
+      isSliding: false,
+      slideTime: 0,
+      hitFlash: 0
+    };
+    bestEl.textContent = String(state.best);
+
+    const keys = new Set();
+
+    const groundSegments = [];
+    const sideObjects = [];
+    const obstacles = [];
+
+    const groundMat = new THREE.MeshStandardMaterial({ color: 0xd4bf8f, roughness: 0.95 });
+    const borderMat = new THREE.MeshStandardMaterial({ color: 0x6ea95a, roughness: 1.0 });
+    const laneLineMat = new THREE.MeshStandardMaterial({ color: 0xe9d7b4, roughness: 0.8 });
+
+    function createGroundSegment(z) {
+      const group = new THREE.Group();
+
+      const base = new THREE.Mesh(new THREE.BoxGeometry(trackWidth, 0.4, segmentLength), groundMat);
+      base.position.y = -0.2;
+      base.receiveShadow = true;
+      group.add(base);
+
+      const leftGrass = new THREE.Mesh(new THREE.BoxGeometry(villageWidth, 0.36, segmentLength), borderMat);
+      leftGrass.position.set(-((trackWidth + villageWidth) / 2), -0.22, 0);
+      leftGrass.receiveShadow = true;
+      group.add(leftGrass);
+
+      const rightGrass = leftGrass.clone();
+      rightGrass.position.x *= -1;
+      group.add(rightGrass);
+
+      for (const x of [-1.8, 1.8]) {
+        const line = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.02, segmentLength), laneLineMat);
+        line.position.set(x, 0.02, 0);
+        group.add(line);
+      }
+
+      group.position.z = z;
+      scene.add(group);
+      groundSegments.push(group);
+    }
+
+    for (let i = 0; i < totalSegments; i += 1) {
+      createGroundSegment(-i * segmentLength);
+    }
+
+    function createVillageBuilding(x, z, tone = 0) {
+      const colors = [0xcf9f73, 0xc68d65, 0xb98258];
+      const roofColors = [0x754b36, 0x66412f, 0x85563f];
+      const w = 3 + Math.random() * 2.4;
+      const h = 4 + Math.random() * 5.5;
+      const d = 3 + Math.random() * 2.8;
+
+      const body = new THREE.Mesh(
+        new THREE.BoxGeometry(w, h, d),
+        new THREE.MeshStandardMaterial({ color: colors[tone % colors.length], roughness: 0.95 })
+      );
+      body.position.set(x, h / 2, z);
+      body.castShadow = true;
+      body.receiveShadow = true;
+      scene.add(body);
+
+      const roof = new THREE.Mesh(
+        new THREE.ConeGeometry(Math.max(w, d) * 0.72, 1.7, 4),
+        new THREE.MeshStandardMaterial({ color: roofColors[tone % roofColors.length], roughness: 0.9 })
+      );
+      roof.position.set(x, h + 0.9, z);
+      roof.rotation.y = Math.PI * 0.25;
+      roof.castShadow = true;
+      scene.add(roof);
+
+      sideObjects.push(body, roof);
+    }
+
+    function createTree(x, z) {
+      const trunk = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.35, 0.45, 2.2, 8),
+        new THREE.MeshStandardMaterial({ color: 0x6a4329, roughness: 1.0 })
+      );
+      trunk.position.set(x, 1.1, z);
+      trunk.castShadow = true;
+      trunk.receiveShadow = true;
+      scene.add(trunk);
+
+      const top = new THREE.Mesh(
+        new THREE.SphereGeometry(1.45, 10, 10),
+        new THREE.MeshStandardMaterial({ color: 0x4d8c42, roughness: 0.95 })
+      );
+      top.position.set(x, 2.7, z);
+      top.castShadow = true;
+      scene.add(top);
+
+      sideObjects.push(trunk, top);
+    }
+
+    for (let i = 0; i < 90; i += 1) {
+      const z = -i * 8 - 14;
+      const side = i % 2 === 0 ? -1 : 1;
+      if (Math.random() < 0.55) {
+        createVillageBuilding(side * (11 + Math.random() * 14), z, i);
+      } else {
+        createTree(side * (10 + Math.random() * 15), z);
+      }
+    }
+
+    const runner = new THREE.Group();
+
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(1.1, 1.7, 0.8),
+      new THREE.MeshStandardMaterial({ color: 0x152747, roughness: 0.85 })
+    );
+    body.position.y = 2.3;
+    body.castShadow = true;
+    runner.add(body);
+
+    const jacket = new THREE.Mesh(
+      new THREE.BoxGeometry(1.18, 0.8, 0.84),
+      new THREE.MeshStandardMaterial({ color: 0xf6892e, roughness: 0.85 })
+    );
+    jacket.position.y = 1.5;
+    jacket.castShadow = true;
+    runner.add(jacket);
+
+    const head = new THREE.Mesh(
+      new THREE.SphereGeometry(0.55, 18, 18),
+      new THREE.MeshStandardMaterial({ color: 0xf8cda7, roughness: 0.95 })
+    );
+    head.position.y = 3.45;
+    head.castShadow = true;
+    runner.add(head);
+
+    const hair = new THREE.Mesh(
+      new THREE.ConeGeometry(0.68, 0.9, 8),
+      new THREE.MeshStandardMaterial({ color: 0xf2c10f, roughness: 0.85 })
+    );
+    hair.position.y = 3.95;
+    hair.castShadow = true;
+    runner.add(hair);
+
+    const headband = new THREE.Mesh(
+      new THREE.BoxGeometry(0.95, 0.16, 0.65),
+      new THREE.MeshStandardMaterial({ color: 0x2d4d86, roughness: 0.8 })
+    );
+    headband.position.y = 3.55;
+    runner.add(headband);
+
+    const armGeom = new THREE.BoxGeometry(0.24, 1.15, 0.24);
+    const armMat = new THREE.MeshStandardMaterial({ color: 0x10213f, roughness: 0.9 });
+    const leftArm = new THREE.Mesh(armGeom, armMat);
+    const rightArm = leftArm.clone();
+    leftArm.position.set(-0.76, 2.35, 0.22);
+    rightArm.position.set(0.76, 2.35, 0.22);
+    leftArm.castShadow = true;
+    rightArm.castShadow = true;
+    runner.add(leftArm, rightArm);
+
+    const legGeom = new THREE.BoxGeometry(0.35, 1.22, 0.35);
+    const legMat = new THREE.MeshStandardMaterial({ color: 0xf6892e, roughness: 0.9 });
+    const leftLeg = new THREE.Mesh(legGeom, legMat);
+    const rightLeg = leftLeg.clone();
+    leftLeg.position.set(-0.32, 0.63, 0);
+    rightLeg.position.set(0.32, 0.63, 0);
+    leftLeg.castShadow = true;
+    rightLeg.castShadow = true;
+    runner.add(leftLeg, rightLeg);
+
+    runner.position.set(state.runnerX, 0, 0);
+    runner.rotation.x = 0.26;
+    scene.add(runner);
+
+    function createObstacle(type, lane, z) {
+      const group = new THREE.Group();
+      const x = laneXs[lane];
+      group.position.set(x, 0, z);
+
+      let collider;
+      if (type === "low") {
+        const crate = new THREE.Mesh(
+          new THREE.BoxGeometry(1.65, 1.8, 1.65),
+          new THREE.MeshStandardMaterial({ color: 0x7a5137, roughness: 0.95 })
+        );
+        crate.position.y = 0.9;
+        crate.castShadow = true;
+        crate.receiveShadow = true;
+        group.add(crate);
+
+        const band = new THREE.Mesh(
+          new THREE.BoxGeometry(1.72, 0.16, 1.72),
+          new THREE.MeshStandardMaterial({ color: 0x5b3a26, roughness: 0.9 })
+        );
+        band.position.y = 1.35;
+        group.add(band);
+        collider = { halfX: 0.82, halfY: 0.9, halfZ: 0.82, offsetY: 0.9 };
+      } else {
+        const pillarA = new THREE.Mesh(
+          new THREE.BoxGeometry(0.28, 2.4, 0.28),
+          new THREE.MeshStandardMaterial({ color: 0x534234, roughness: 0.95 })
+        );
+        pillarA.position.set(-0.8, 1.2, 0);
+        pillarA.castShadow = true;
+        const pillarB = pillarA.clone();
+        pillarB.position.x = 0.8;
+        group.add(pillarA, pillarB);
+
+        const bar = new THREE.Mesh(
+          new THREE.BoxGeometry(2.1, 0.58, 0.52),
+          new THREE.MeshStandardMaterial({ color: 0xd17629, roughness: 0.9 })
+        );
+        bar.position.y = 2.2;
+        bar.castShadow = true;
+        group.add(bar);
+        collider = { halfX: 1.05, halfY: 0.29, halfZ: 0.26, offsetY: 2.2 };
+      }
+
+      scene.add(group);
+      obstacles.push({ group, lane, type, collider });
+    }
+
+    function spawnObstacle() {
+      const lane = Math.floor(Math.random() * laneXs.length);
+      const type = Math.random() < 0.68 ? "low" : "high";
+      const z = -110 - Math.random() * 26;
+      createObstacle(type, lane, z);
+    }
+
+    function setPanel(title, subtitle, show = true) {
+      panelTitle.textContent = title;
+      panelText.textContent = subtitle;
+      messageEl.style.display = show ? "grid" : "none";
+    }
+
+    function beginRun() {
+      if (state.phase === "start") {
+        state.phase = "running";
+        statusEl.textContent = "Running";
+        setPanel("", "", false);
+      }
+    }
+
+    function triggerGameOver() {
+      state.phase = "gameover";
+      statusEl.textContent = "Crashed";
+      state.hitFlash = 0.8;
+      if (state.score > state.best) {
+        state.best = state.score;
+        localStorage.setItem("narutoRun3dBest", String(state.best));
+        bestEl.textContent = String(state.best);
+      }
+      setPanel("You Crashed!", "Press R to restart the run", true);
+    }
+
+    function resetGame() {
+      for (const item of obstacles) scene.remove(item.group);
+      obstacles.length = 0;
+
+      state.phase = "start";
+      state.speed = 22;
+      state.score = 0;
+      state.elapsed = 0;
+      state.obstacleTimer = 0;
+      state.nextObstacleIn = 0.95;
+      state.runnerLane = 1;
+      state.runnerX = laneXs[1];
+      state.runnerY = 2.1;
+      state.velY = 0;
+      state.isSliding = false;
+      state.slideTime = 0;
+      state.hitFlash = 0;
+
+      runner.position.set(state.runnerX, 0, 0);
+      scoreEl.textContent = "0";
+      statusEl.textContent = "Ready";
+      setPanel("Naruto Run 3D", "Temple-run style Leaf Village path. Press Space or Up to start.", true);
+    }
+
+    function updateRunner(dt) {
+      const targetX = laneXs[state.runnerLane];
+      state.runnerX += (targetX - state.runnerX) * Math.min(1, dt * 11);
+
+      state.velY -= 38 * dt;
+      state.runnerY += state.velY * dt;
+      if (state.runnerY < 2.1) {
+        state.runnerY = 2.1;
+        state.velY = 0;
+      }
+
+      if (state.slideTime > 0) {
+        state.slideTime -= dt;
+        state.isSliding = true;
+      } else {
+        state.isSliding = false;
+      }
+
+      const bob = Math.sin(state.elapsed * 13) * 0.06 * (state.runnerY <= 2.11 ? 1 : 0.2);
+      runner.position.x = state.runnerX;
+      runner.position.y = (state.runnerY - 2.1) + bob;
+      runner.rotation.z = (targetX - state.runnerX) * 0.03;
+      runner.scale.y += ((state.isSliding ? 0.62 : 1) - runner.scale.y) * Math.min(1, dt * 15);
+
+      const armSwing = Math.sin(state.elapsed * 16) * 0.28;
+      leftArm.rotation.x = 1.25 + armSwing;
+      rightArm.rotation.x = 1.25 - armSwing;
+      leftLeg.rotation.x = -0.2 - armSwing * 0.75;
+      rightLeg.rotation.x = -0.2 + armSwing * 0.75;
+    }
+
+    function moveWorldForward(dt) {
+      const dz = state.speed * dt;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+
+      for (const segment of groundSegments) {
+        segment.position.z += dz;
+        minZ = Math.min(minZ, segment.position.z);
+        maxZ = Math.max(maxZ, segment.position.z);
+      }
+      for (const segment of groundSegments) {
+        if (segment.position.z > segmentLength) {
+          segment.position.z = minZ - segmentLength;
+          minZ = segment.position.z;
+        }
+      }
+
+      for (const obj of sideObjects) {
+        obj.position.z += dz;
+        if (obj.position.z > 25) {
+          obj.position.z -= 360;
+          obj.position.x = Math.sign(obj.position.x) * (10 + Math.random() * 16);
+        }
+      }
+
+      for (let i = obstacles.length - 1; i >= 0; i -= 1) {
+        const ob = obstacles[i];
+        ob.group.position.z += dz;
+        if (ob.group.position.z > 14) {
+          scene.remove(ob.group);
+          obstacles.splice(i, 1);
+        }
+      }
+    }
+
+    function updateObstacles(dt) {
+      if (state.phase !== "running") return;
+      state.obstacleTimer += dt;
+      if (state.obstacleTimer >= state.nextObstacleIn) {
+        state.obstacleTimer = 0;
+        state.nextObstacleIn = Math.max(0.46, 1.04 - (state.speed - 22) * 0.014);
+        spawnObstacle();
+      }
+    }
+
+    function checkCollision() {
+      if (state.phase !== "running") return;
+      const playerHalfX = 0.62;
+      const playerHalfZ = 0.58;
+      const playerHalfY = state.isSliding ? 0.58 : 1.25;
+      const playerCenterY = state.runnerY + playerHalfY;
+
+      for (const ob of obstacles) {
+        const dx = Math.abs(ob.group.position.x - state.runnerX);
+        const dz = Math.abs(ob.group.position.z - 0);
+        const obCenterY = ob.collider.offsetY;
+        const dy = Math.abs(obCenterY - playerCenterY);
+
+        if (
+          dx < (ob.collider.halfX + playerHalfX) &&
+          dz < (ob.collider.halfZ + playerHalfZ) &&
+          dy < (ob.collider.halfY + playerHalfY)
+        ) {
+          triggerGameOver();
+          break;
+        }
+      }
+    }
+
+    function updateCamera(dt) {
+      const target = new THREE.Vector3(state.runnerX * 0.72, 3.6 + (state.runnerY - 2.1) * 0.55, -5.8);
+      camera.position.x += (target.x - camera.position.x) * Math.min(1, dt * 4.5);
+      camera.position.y += (target.y + 1.9 - camera.position.y) * Math.min(1, dt * 4.5);
+      camera.position.z += (10.8 - camera.position.z) * Math.min(1, dt * 4.5);
+      camera.lookAt(target.x, target.y, -2.4);
+    }
+
+    function onMoveLeft() {
+      if (state.phase === "gameover") return;
+      beginRun();
+      state.runnerLane = Math.max(0, state.runnerLane - 1);
+    }
+    function onMoveRight() {
+      if (state.phase === "gameover") return;
+      beginRun();
+      state.runnerLane = Math.min(2, state.runnerLane + 1);
+    }
+    function onJump() {
+      if (state.phase === "gameover") return;
+      beginRun();
+      if (state.runnerY <= 2.11) state.velY = 14.6;
+    }
+    function onSlide() {
+      if (state.phase === "gameover") return;
+      beginRun();
+      state.slideTime = 0.42;
+    }
+
+    window.addEventListener("keydown", (event) => {
+      const key = event.key.toLowerCase();
+      if (keys.has(event.code)) return;
+      keys.add(event.code);
+
+      if (event.code === "ArrowLeft" || key === "a") onMoveLeft();
+      else if (event.code === "ArrowRight" || key === "d") onMoveRight();
+      else if (event.code === "ArrowUp" || key === "w" || event.code === "Space") {
+        event.preventDefault();
+        onJump();
+      } else if (event.code === "ArrowDown" || key === "s") onSlide();
+      else if (key === "r") resetGame();
+    });
+
+    window.addEventListener("keyup", (event) => {
+      keys.delete(event.code);
+    });
+
+    window.addEventListener("resize", () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    let lastTime = performance.now();
+    function loop(now) {
+      const dt = Math.min(0.033, (now - lastTime) / 1000);
+      lastTime = now;
+
+      if (state.phase === "running") {
+        state.elapsed += dt;
+        state.speed += state.speedGain;
+        state.score += Math.floor(state.speed * dt * 5.6);
+        scoreEl.textContent = String(state.score);
+      }
+
+      updateRunner(dt);
+      moveWorldForward(dt);
+      updateObstacles(dt);
+      checkCollision();
+      updateCamera(dt);
+
+      if (state.hitFlash > 0) {
+        state.hitFlash = Math.max(0, state.hitFlash - dt * 1.5);
+        renderer.toneMappingExposure = 1 + state.hitFlash * 0.35;
+      } else {
+        renderer.toneMappingExposure = 1;
+      }
+
+      renderer.render(scene, camera);
+      requestAnimationFrame(loop);
+    }
+
+    resetGame();
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
